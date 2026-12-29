@@ -13,34 +13,74 @@ class QueryError extends Error {
 const clean = value => typeof value === 'string' ? value.trim().slice(0, 160) : '';
 const period = hour => hour >= 5 && hour < 11 ? '早餐' : hour >= 11 && hour < 14 ? '午间' : hour >= 14 && hour < 17 ? '下午' : hour >= 17 && hour < 22 ? '晚间' : '深夜';
 
-function orderTime(value) {
+function dateOnly(value) {
+  const text = clean(value);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || text.startsWith('0000')) return null;
+  const date = new Date(text + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === text ? text : null;
+}
+
+function orderTime(value, milliseconds = false) {
   if (typeof value !== 'string') return null;
   let text = value.trim();
-  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(text)) return null;
+  if (!/^\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/.test(text) ||
+      !dateOnly(text.slice(0, 10))) return null;
   text = text.replace(' ', 'T');
   if (!/(?:Z|[+-]\d{2}:?\d{2})$/i.test(text)) text += '+08:00';
   const date = new Date(text);
   if (!Number.isFinite(date.getTime())) return null;
-  return new Date(date.getTime() + 8 * 3600000).toISOString().slice(0, 19) + '+08:00';
+  return new Date(date.getTime() + 8 * 3600000).toISOString().slice(0, milliseconds ? 23 : 19) + '+08:00';
+}
+
+function orderItems(raw) {
+  return (Array.isArray(raw.orderProductList) ? raw.orderProductList : [])
+    .filter(item => item && typeof item === 'object' && clean(item.productName) && Number.isSafeInteger(item.quantity) && item.quantity > 0)
+    .map(item => ({ name: clean(item.productName), quantity: item.quantity }));
+}
+
+function chooseOrder(group) {
+  if (group.length === 1) return group[0];
+  // Missing revision times make it unsafe to infer a status from page order.
+  const stamps = group.map(row => orderTime(row.updateTime, true));
+  if (stamps.every(Boolean)) {
+    const latest = stamps.reduce((a, b) => a > b ? a : b);
+    group = group.filter((row, i) => stamps[i] === latest);
+  }
+  const states = new Set(group.map(row => String(row.orderStatus ?? '').trim()));
+  if (states.size > 1 && ![...states].every(status => COMPLETED.has(status))) return null;
+
+  // Match the local report's tie-break, preferring a real clock to a date.
+  let chosen, best = '';
+  for (const row of group) {
+    const time = orderTime(row.createTime), items = orderItems(row);
+    const key = JSON.stringify([time ? 1 : 0, time || dateOnly(row.createTime) || '',
+      String(items.length).padStart(10, '0'), clean(row.storeName), items, String(row.orderStatus ?? '')]);
+    if (key > best) { best = key; chosen = row; }
+  }
+  return chosen;
 }
 
 function analyzeOrders(rawOrders) {
-  const seen = new Set(), orders = [], records = [];
+  const groups = new Map(), orders = [], records = [];
   const periods = new Map(PERIODS.map(name => [name, 0]));
   const stores = new Map(), mealOrders = new Map(), mealUnits = new Map();
   const unknown = { time: 0, store: 0, meals: 0 };
   const increment = (map, key, value = 1) => map.set(key, (map.get(key) || 0) + value);
-  let skipped = 0;
-  for (const raw of rawOrders) {
-    const identity = typeof raw.orderId === 'string' || typeof raw.orderId === 'number' ? raw.orderId : null;
-    if (identity && seen.has(identity)) continue;
-    if (identity) seen.add(identity);
-    const completed = COMPLETED.has(String(raw.orderStatus ?? ''));
+  let skipped = 0, conflicts = 0;
+  rawOrders.forEach((raw, index) => {
+    const id = typeof raw.orderId === 'string' || Number.isSafeInteger(raw.orderId) ? String(raw.orderId).trim() : '';
+    const key = id || index;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(raw);
+  });
+  for (const group of groups.values()) {
+    const raw = chooseOrder(group);
+    if (!raw) { conflicts++; continue; }
+    const completed = COMPLETED.has(String(raw.orderStatus ?? '').trim());
     const time = orderTime(raw.createTime), store = clean(raw.storeName);
-    const items = (Array.isArray(raw.orderProductList) ? raw.orderProductList : [])
-      .filter(item => item && typeof item === 'object' && clean(item.productName) && Number.isSafeInteger(item.quantity) && item.quantity > 0)
-      .map(item => ({ name: clean(item.productName), quantity: item.quantity }));
-    const record = { time, date: time ? time.slice(5, 10).replace('-', '.') : '日期未提供', clock: time ? time.slice(11, 16) : '', store: store || '门店未提供', items };
+    const day = time?.slice(0, 10) || dateOnly(raw.createTime);
+    const items = orderItems(raw);
+    const record = { time, day, date: day ? day.slice(5).replace('-', '.') : '日期未提供', clock: time ? time.slice(11, 16) : '', store: store || '门店未提供', items };
     orders.push({ ...record, status: clean(String(raw.orderStatus ?? '')) || '状态未提供', completed });
     if (!completed) { skipped++; continue; }
     records.push(record);
@@ -50,16 +90,16 @@ function analyzeOrders(rawOrders) {
     for (const item of items) increment(mealUnits, item.name, item.quantity);
     for (const name of new Set(items.map(item => item.name))) increment(mealOrders, name);
   }
-  const newest = (a, b) => (b.time || '').localeCompare(a.time || '');
+  const newest = (a, b) => (b.time || b.day || '').localeCompare(a.time || a.day || '');
   orders.sort(newest); records.sort(newest);
-  const dates = records.filter(row => row.time).map(row => row.time).sort();
+  const dates = records.map(row => row.day).filter(Boolean).sort();
   const favorites = map => {
     const max = Math.max(0, ...map.values());
     return [...map].filter(([, count]) => max && count === max).map(([name]) => name);
   };
   const report = {
-    source: 'live', count: records.length, fetched: rawOrders.length, skipped,
-    dateStart: dates[0]?.slice(0, 10) || null, dateEnd: dates.at(-1)?.slice(0, 10) || null,
+    source: 'live', count: records.length, fetched: rawOrders.length, skipped, conflicts,
+    dateStart: dates[0] || null, dateEnd: dates.at(-1) || null,
     periods: [...periods].map(([name, count]) => ({ name, count })), favoritePeriods: favorites(periods),
     stores: [...stores].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
     favoriteStores: favorites(stores).sort(), storeCount: stores.size,

@@ -25,7 +25,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square" alt="Python 3.10 或更新版本">
   <img src="https://img.shields.io/badge/dependencies-0-26734D?style=flat-square" alt="零第三方依赖">
-  <img src="https://img.shields.io/badge/local_checks-20_passed-26734D?style=flat-square" alt="12项数据检查与8项网页接口检查通过，共20项">
+  <img src="https://img.shields.io/badge/local_checks-23_passed-26734D?style=flat-square" alt="14 项数据检查与 9 项网页接口检查通过，共 23 项">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-7B1728?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -220,8 +220,8 @@ python recap.py --live
 |---|---|
 | 官方 MCP 真实连接 | 2026-10-20 已使用授权空账户成功查询，返回 `success=true, code=200, data={}` |
 | 有历史订单的真实账号 | **待进一步联调**；当前内容演示使用虚构样例 |
-| 数据处理 | **12项本地检查通过**，包含官方示例“订单已完成”状态识别，可用下面的命令复现 |
-| 网页查询接口 | **8项自动检查通过**，覆盖固定工具调用、SSE、空结果、认证失败、限流、私人字段去除及与本地统计一致性；未使用真实凭证联调新网页接口 |
+| 数据处理 | **14 项本地检查通过**，包含官方示例“订单已完成”状态识别，可用下面的命令复现 |
+| 网页查询接口 | **9 项自动检查通过**，覆盖固定工具调用、SSE、空结果、认证失败、限流、私人字段去除及与本地统计一致性；未使用真实凭证联调新网页接口 |
 | 页面体验 | 已检查电脑、平板和手机尺寸的翻页、明细、空状态和图片下载；三张门店券分别打开对应记录 |
 | 离线图片 | 四张场景图已内嵌到演示及本地生成的 HTML，不依赖外部图片服务 |
 | 全年历史记录 | **不承诺覆盖**；目前接口没有翻页或日期筛选参数，公开反馈为最近10单 |
@@ -235,8 +235,8 @@ node --test test_orders.cjs
 <details>
 <summary><strong>展开查看统计口径与隐私处理</strong></summary>
 
-- 回顾仅统计已完成或已评价订单，重复订单不会重复计入；网页历史列表也可查看本次返回的其他状态订单。
-- 时间统一为北京时间；缺失或无法解析的时间不参与饭点分布。
+- 回顾仅统计已完成或已评价订单。同一订单多次出现时，若各条都有有效的 `updateTime`，按最新状态统计。缺少可靠更新时间或最新时间相同且状态冲突时，单列冲突笔数，暂不计入回顾。
+- 时间统一为北京时间。只有日期的订单仍计入日期范围，缺少时分的记录不会归入深夜。有明确 00:00 的订单按真实零点统计。
 - 门店表示出餐门店，不代表实际用餐位置；缺失门店名时不猜测位置。
 - 餐品按订单顶层名称统计，套餐子项不会再次累加；笔数、份数分开计算。
 - 空账户不会被自动填入示例；业务失败和未知响应格式也不会被当作空账户。
@@ -256,8 +256,8 @@ mai-recap/
 ├── api/orders.js             # 网页近期订单查询接口
 ├── template.html             # 叙事式回顾与分享卡
 ├── assets/                   # 四张氛围图及生成提示词
-├── test_recap.py              # 12项数据与安全检查
-├── test_orders.cjs           # 8项网页接口检查
+├── test_recap.py              # 14 项数据与安全检查
+├── test_orders.cjs           # 9 项网页接口检查
 ├── 麦迹-演示.html             # 可直接打开的离线演示
 ├── scripts/build-demo.mjs    # 将虚构演示构建为网站首页
 ├── vercel.json              # Vercel 构建命令与网站输出目录

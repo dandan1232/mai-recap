@@ -27,6 +27,35 @@ class RecapTests(unittest.TestCase):
         self.assertEqual(report["skipped"], 2)
         self.assertEqual(report["meals"][0]["orders"], 1)
 
+    def test_conflicts_and_date_only_are_independent_of_page_order(self):
+        rows = [
+            {"orderId": "DEMO-A", "orderStatus": "1"},
+            {"orderId": "DEMO-A", "orderStatus": "6"},
+            {"orderId": "DEMO-B", "orderStatus": "6", "createTime": "2026-12-01"},
+            {"orderId": "DEMO-C", "orderStatus": "6", "createTime": "2026-12-02 00:00"},
+        ]
+        report = analyze(rows, "live")
+        self.assertEqual(report, analyze(rows[::-1], "live"))
+        self.assertEqual(report, {**analyze(rows * 2, "live"), "fetched": 4})
+        self.assertEqual((report["count"], report["conflicts"], report["skipped"]), (2, 1, 0))
+        self.assertEqual((report["dateStart"], report["dateEnd"]), ("2026-12-01", "2026-12-02"))
+        self.assertEqual(report["unknown"]["time"], 1)
+        self.assertEqual(report["periods"][-1]["count"], 1)
+        self.assertEqual(report["records"][0]["clock"], "00:00")
+        self.assertEqual(report["records"][1]["date"], "12.01")
+        self.assertIsNone(report["records"][1]["time"])
+        self.assertIsNone(parse_time("2026-12-01"))
+
+    def test_latest_update_requires_reliable_timestamps_for_all_copies(self):
+        first = {**demo_orders()[0], "orderStatus": "1", "updateTime": "2026-12-01T00:00:00.100Z"}
+        second = {**first, "orderStatus": "6", "updateTime": "2026-12-01 08:00:00.200"}
+        for group in ([first, second], [second, first, first]):
+            report = analyze(group, "live")
+            self.assertEqual((report["count"], report["conflicts"]), (1, 0))
+        for stamp in (None, "2026-12-01", "2026-02-30 10:00", first["updateTime"]):
+            report = analyze([first, {**second, "updateTime": stamp}], "live")
+            self.assertEqual((report["count"], report["conflicts"]), (0, 1))
+
     def test_official_history_completed_status(self):
         one = demo_orders()[0]
         rows = [

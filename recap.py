@@ -3,10 +3,11 @@
 import argparse
 import base64
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import getpass
 import json
 from pathlib import Path
+import re
 import sys
 
 from mcp_client import McpError, ReadonlyMcp
@@ -19,13 +20,24 @@ PERIODS = ("早餐", "午间", "下午", "晚间", "深夜")
 
 
 def parse_time(value):
-    if not isinstance(value, str):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?", value.strip()
+    ):
         return None
     try:
         parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
         return parsed.astimezone(CST) if parsed.tzinfo else parsed.replace(tzinfo=CST)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
+
+
+def date_only(value):
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.strip()):
+        try:
+            return date.fromisoformat(value.strip()).isoformat()
+        except ValueError:
+            pass
+    return None
 
 
 def period(hour):
@@ -44,31 +56,68 @@ def clean_text(value, limit=160):
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
+def order_items(raw):
+    result = []
+    products = raw.get("orderProductList")
+    for item in products if isinstance(products, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = clean_text(item.get("productName"))
+        quantity = item.get("quantity")
+        if name and type(quantity) is int and 0 < quantity <= 2**53 - 1:
+            result.append({"name": name, "quantity": quantity})
+    return result
+
+
+def choose_order(group):
+    """Only compare revisions when every copy has a valid update timestamp."""
+    if len(group) == 1:
+        return group[0]
+    revisions = [parse_time(row.get("updateTime")) for row in group]
+    if all(revisions):
+        stamps = [time.isoformat(timespec="milliseconds") for time in revisions]
+        latest = max(stamps)
+        group = [row for row, stamp in zip(group, stamps) if stamp == latest]
+    states = {str(row.get("orderStatus", "")).strip() for row in group}
+    if len(states) > 1 and not states.issubset(COMPLETED):
+        return None
+
+    # Equivalent statuses: prefer an actual clock over a date, independent of page order.
+    def detail_key(row):
+        time = parse_time(row.get("createTime"))
+        day = date_only(row.get("createTime"))
+        items = order_items(row)
+        key = [int(bool(time)), time.isoformat(timespec="seconds") if time else day or "",
+               str(len(items)).zfill(10), clean_text(row.get("storeName")), items, str(row.get("orderStatus", ""))]
+        return json.dumps(key, ensure_ascii=False, separators=(",", ":"))
+
+    return max(group, key=detail_key)
+
+
 def analyze(raw_orders, source):
     """Allowlist report fields; deduplicate and count completed orders only."""
-    records, seen = [], set()
+    records, groups = [], {}
     periods, stores, meal_orders, meal_units = Counter(), Counter(), Counter(), Counter()
-    unknown_time = unknown_store = unknown_meals = skipped = 0
+    unknown_time = unknown_store = unknown_meals = skipped = conflicts = 0
     for index, raw in enumerate(raw_orders):
         identity = raw.get("orderId")
-        if identity and identity in seen:
+        valid_id = isinstance(identity, str) or (type(identity) is int and abs(identity) < 2**53)
+        key = str(identity).strip() if valid_id else ""
+        groups.setdefault(key or index, []).append(raw)
+    for group in groups.values():
+        raw = choose_order(group)
+        if raw is None:
+            conflicts += 1
             continue
-        if identity:
-            seen.add(identity)
-        if str(raw.get("orderStatus", "")) not in COMPLETED:
+        if str(raw.get("orderStatus", "")).strip() not in COMPLETED:
             skipped += 1
             continue
         time = parse_time(raw.get("createTime"))
+        day = time.date().isoformat() if time else date_only(raw.get("createTime"))
         store = clean_text(raw.get("storeName"))
-        items = []
-        for item in raw.get("orderProductList", []) or []:
-            if not isinstance(item, dict):
-                continue
-            name = clean_text(item.get("productName"))
-            quantity = item.get("quantity")
-            if name and isinstance(quantity, int) and not isinstance(quantity, bool) and quantity > 0:
-                items.append({"name": name, "quantity": quantity})
-                meal_units[name] += quantity
+        items = order_items(raw)
+        for item in items:
+            meal_units[item["name"]] += item["quantity"]
         for name in {item["name"] for item in items}:
             meal_orders[name] += 1
         if time:
@@ -82,13 +131,13 @@ def analyze(raw_orders, source):
         if not items:
             unknown_meals += 1
         records.append({
-            "time": time.isoformat() if time else None,
-            "date": time.strftime("%m.%d") if time else "日期未提供",
+            "time": time.isoformat(timespec="seconds") if time else None,
+            "day": day, "date": day[5:].replace("-", ".") if day else "日期未提供",
             "clock": time.strftime("%H:%M") if time else "",
             "store": store or "门店未提供", "items": items,
         })
-    records.sort(key=lambda row: row["time"] or "", reverse=True)
-    dates = sorted(row["time"] for row in records if row["time"])
+    records.sort(key=lambda row: row["time"] or row["day"] or "", reverse=True)
+    dates = sorted(row["day"] for row in records if row["day"])
     period_max = max(periods.values(), default=0)
     favorite_periods = [name for name in PERIODS if periods[name] == period_max and period_max]
     store_max = max(stores.values(), default=0)
@@ -98,7 +147,7 @@ def analyze(raw_orders, source):
     ranked_meals = sorted(meal_orders.items(), key=lambda item: (-item[1], -meal_units[item[0]], item[0]))
     return {
         "source": source, "count": len(records), "fetched": len(raw_orders), "skipped": skipped,
-        "dateStart": dates[0][:10] if dates else None, "dateEnd": dates[-1][:10] if dates else None,
+        "conflicts": conflicts, "dateStart": dates[0] if dates else None, "dateEnd": dates[-1] if dates else None,
         "periods": [{"name": name, "count": periods[name]} for name in PERIODS],
         "favoritePeriods": favorite_periods,
         "stores": [{"name": name, "count": count} for name, count in stores.most_common()],
@@ -168,6 +217,8 @@ def main():
     render(report, target)
     print(f"已生成：{target.resolve()}")
     print(f"本次获取 {report['fetched']} 笔，其中 {report['count']} 笔已完成。未保存凭证和原始订单。")
+    if report["conflicts"]:
+        print(f"另有 {report['conflicts']} 笔重复订单状态冲突，未纳入回顾。")
 
 
 if __name__ == "__main__":

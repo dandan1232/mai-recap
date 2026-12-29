@@ -315,6 +315,7 @@ let queryController=null;
 const entranceAnimations=new Set();
 const dateLabel=d=>d?d.replaceAll('-','.'):'';
 const rangeText=r=>r.dateStart?dateLabel(r.dateStart)+' — '+dateLabel(r.dateEnd):'日期信息尚未提供';
+const conflictNote=r=>r?.conflicts?'另有 '+r.conflicts+' 笔重复订单状态冲突，未纳入统计。':'';
 const isDemo=r=>r.source!=='live';
 const sourceLabel=()=>isDemo(current)?'演示数据 · 全部为虚构示例':'真实记录 · 本机生成';
 const pad=n=>String(n).padStart(2,'0');
@@ -463,11 +464,12 @@ function render(r){
  $('menuButton').setAttribute('aria-label',empty?'打开页面菜单':'打开回顾目录');
  if(empty){
   $('emptyText').textContent=r.source==='empty-demo'?'这是没有历史订单时的页面效果。没有记录时，会留下一页空白，不会把示例自动填进你的回顾。':r.fetched?'本次取得 '+r.fetched+' 笔记录，其中没有可用于回顾的已完成订单。可在“我的订单”中查看其他状态的记录。':'已连接麦当劳服务，本次没有返回历史订单。这里先留给未来的回忆。';
+  $('emptyText').textContent+=conflictNote(r);
   window.scrollTo({top:0,behavior:'instant'});return;
  }
  const top=r.meals[0],best=r.favoritePeriods.join('、'),max=Math.max(...r.periods.map(p=>p.count),1),total=r.periods.reduce((sum,p)=>sum+p.count,0);
  const tied=r.favoriteMeals.length,periodMax=Math.max(...r.periods.map(p=>p.count),0);
- $('introText').textContent=(demo?'这是一份虚构示例。':'')+'把最近 '+r.count+' 笔已完成订单，串成一段有饭点、有店名、有熟悉滋味的回忆。';
+ $('introText').textContent=(demo?'这是一份虚构示例。':'')+'把最近 '+r.count+' 笔已完成订单，串成一段有饭点、有店名、有熟悉滋味的回忆。'+conflictNote(r);
  $('range').textContent=rangeText(r)+(demo?' · 示例记录范围':' · 本次记录范围');
  setCount('heroCount',r.count);
  $('receiptStores').textContent=r.storeCount+' 家';$('receiptMeal').textContent=top?.name||'餐品未提供';
@@ -515,14 +517,14 @@ function showAccount(panel='orders'){
 }
 function renderHistory(){
  const hasData=Boolean(liveReport),query=$('historySearch').value.trim().toLocaleLowerCase();
- const rows=liveOrders.filter(row=>[row.time,row.date,row.clock,row.store,...row.items.map(item=>item.name)].join(' ').toLocaleLowerCase().includes(query));
- $('historySummary').textContent=hasData?'本次 '+liveOrders.length+' 笔订单 · '+liveReport.count+' 笔纳入回顾'+(query?' · 找到 '+rows.length+' 笔':''):'连接账号后，这里会出现你的近期订单。';
+ const rows=liveOrders.filter(row=>[row.time,row.day,row.date,row.clock,row.store,...row.items.map(item=>item.name)].join(' ').toLocaleLowerCase().includes(query));
+ $('historySummary').textContent=hasData?'本次 '+liveOrders.length+' 笔订单 · '+liveReport.count+' 笔纳入回顾'+(query?' · 找到 '+rows.length+' 笔':'')+(liveReport.conflicts?' · '+conflictNote(liveReport):''):'连接账号后，这里会出现你的近期订单。';
  $('historySearch').disabled=!hasData;
  $('viewMyRecap').hidden=!hasData||!liveReport.count;$('clearOrders').hidden=!hasData;
  $('reconnect').textContent=hasData?'重新查询 ↗':'连接账号，获取订单 ↗';
- $('historyList').innerHTML=!hasData?'<p class="history-empty">还没有获取订单。到“连接账号”填入自己的 MCP 凭证，即可查看本次可查询的历史记录。</p>':!rows.length?'<p class="history-empty">'+(query?'没有找到符合条件的订单，换个关键词再试试。':'本次没有返回历史订单。这里先留给未来的回忆，不会用虚构示例替代。')+'</p>':rows.map(row=>{
+ $('historyList').innerHTML=!hasData?'<p class="history-empty">还没有获取订单。到“连接账号”填入自己的 MCP 凭证，即可查看本次可查询的历史记录。</p>':!rows.length?'<p class="history-empty">'+(query?'没有找到符合条件的订单，换个关键词再试试。':liveReport.conflicts?'订单状态有冲突，请稍后重新查询。':'本次没有返回历史订单。这里先留给未来的回忆，不会用虚构示例替代。')+'</p>':rows.map(row=>{
   const status=row.completed?(row.status==='8'||row.status==='已评价'?'已评价':'已完成'):row.status==='7'?'已取消':/^\d+$/.test(row.status)?'状态 '+row.status:row.status;
-  return '<article class="history-row"><div class="history-date">'+esc(row.time?dateLabel(row.time.slice(0,10)):row.date)+'<small>'+esc(row.clock?row.clock+' · 北京时间':'时间未提供')+'</small></div><div><h3>'+esc(row.store)+'</h3><p>'+(row.items.map(item=>esc(item.name)+' × '+item.quantity).join('，')||'餐品明细未提供')+'</p></div><span class="order-status '+(row.completed?'completed':'')+'">'+esc(status)+'</span></article>';
+  return '<article class="history-row"><div class="history-date">'+esc(row.day?dateLabel(row.day):row.date)+'<small>'+esc(row.clock?row.clock+' · 北京时间':'时间未提供')+'</small></div><div><h3>'+esc(row.store)+'</h3><p>'+(row.items.map(item=>esc(item.name)+' × '+item.quantity).join('，')||'餐品明细未提供')+'</p></div><span class="order-status '+(row.completed?'completed':'')+'">'+esc(status)+'</span></article>';
  }).join('');
 }
 function queryBusy(busy){

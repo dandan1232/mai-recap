@@ -90,9 +90,41 @@ test('超时和无效 JSON 返回失败，不能形成虚假回顾', async t => 
   assert.equal((await invoke()).statusCode, 502);
 });
 
+function localReport(rows) {
+  const python = spawnSync(process.env.PYTHON || 'python', ['-B', '-X', 'utf8', '-c',
+    'import json,sys; from recap import analyze; print(json.dumps(analyze(json.load(sys.stdin),"live")))'
+  ], { input: JSON.stringify(rows), encoding: 'utf8', cwd: __dirname });
+  assert.equal(python.status, 0, python.stderr);
+  return JSON.parse(python.stdout);
+}
+
+test('状态冲突、跨页重复、日期缺时分和真实零点在网页与本地统计一致', () => {
+  const rows = [
+    { orderId: 'DEMO-A', orderStatus: '1' }, { orderId: 'DEMO-A', orderStatus: '6' },
+    { orderId: 'DEMO-B', orderStatus: '6', createTime: '2026-12-01' },
+    { orderId: 'DEMO-C', orderStatus: '6', createTime: '2026-12-02 00:00' },
+    { ...fixture, orderStatus: '1', updateTime: '2026-12-01T00:00:00.100Z' },
+    { ...fixture, orderStatus: '6', updateTime: '2026-12-01 08:00:00.200' },
+    { orderId: 0, orderStatus: '6', createTime: '2026-02-30 10:00' },
+    { orderId: '0', orderStatus: '1', updateTime: '2026-12-01' }
+  ];
+  const { report, orders } = handler.analyzeOrders(rows);
+  assert.equal(report.count, 3);
+  assert.equal(report.conflicts, 2);
+  assert.equal(report.unknown.time, 1);
+  assert.equal(report.periods.at(-1).count, 1);
+  assert.equal(orders.find(row => row.day === '2026-12-01').clock, '');
+  assert.equal(orders.find(row => row.day === '2026-12-02').clock, '00:00');
+  for (const page of [rows, [...rows].reverse(), rows.concat(rows)]) {
+    const actual = handler.analyzeOrders(page).report;
+    assert.deepEqual(actual, { ...report, fetched: page.length });
+    assert.deepEqual(actual, localReport(page));
+  }
+});
+
 test('网页与原有本地程序的统计一致，包括缺失字段、时区、并列与套餐', () => {
   const extra = [{ ...fixture, orderId: 'missing', createTime: 'bad date', storeName: null, orderProductList: null }, { ...fixture, orderId: 'tie', createTime: '2026-10-01 23:12:00', storeName: '另一家门店', orderProductList: Array.from({ length: 8 }, (_, i) => ({ productName: '餐品' + i, quantity: 1 })) }];
-  const python = spawnSync('python', ['-c', 'import json,sys; from recap import analyze,demo_orders; rows=demo_orders()+json.load(sys.stdin); print(json.dumps({"rows":rows,"report":analyze(rows,"live")},ensure_ascii=True))'], { input: JSON.stringify(extra), encoding: 'utf8', cwd: __dirname });
+  const python = spawnSync(process.env.PYTHON || 'python', ['-B', '-X', 'utf8', '-c', 'import json,sys; from recap import analyze,demo_orders; rows=demo_orders()+json.load(sys.stdin); print(json.dumps({"rows":rows,"report":analyze(rows,"live")},ensure_ascii=True))'], { input: JSON.stringify(extra), encoding: 'utf8', cwd: __dirname });
   assert.equal(python.status, 0, python.stderr);
   const expected = JSON.parse(python.stdout);
   assert.deepEqual(handler.analyzeOrders(expected.rows).report, expected.report);
